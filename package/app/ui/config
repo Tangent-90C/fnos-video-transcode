@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "video-transcode.Application": {
+      "title": "视频转码压缩",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/video-transcode",
+      "gatewaySocket": "app.sock",
+      "url": "/app/video-transcode/",
+      "allUsers": true
+    }
+  }
+}

@@ -1,0 +1,70 @@
+#!/bin/bash
+set -eu
+umask 077
+
+: "${TRIM_APPDEST:?}" "${TRIM_PKGVAR:?}"
+binary="$TRIM_APPDEST/bin/video-transcode"
+socket="$TRIM_APPDEST/app.sock"
+pidfile="$TRIM_PKGVAR/service.pid"
+logfile="$TRIM_PKGVAR/service.log"
+
+die() {
+    echo "$*" >&2
+    if [[ -n ${TRIM_TEMP_LOGFILE:-} ]]; then
+        echo "$*" > "$TRIM_TEMP_LOGFILE"
+    fi
+    exit 1
+}
+
+[[ $EUID != 0 ]] || die '请以飞牛应用专用用户运行视频转码压缩。'
+exec 9> "$TRIM_PKGVAR/lifecycle.lock"
+flock -x 9
+
+running() {
+    [[ -f $pidfile ]] && read -r pid < "$pidfile" &&
+        [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $binary ]]
+}
+
+case ${1:-} in
+    start)
+        if running && [[ -S $socket ]]; then
+            exit 0
+        fi
+        [[ -x $binary ]] || die '找不到转码服务。'
+        if running; then
+            die "转码服务正在启动，请查看 $logfile"
+        fi
+        rm -f -- "$socket"
+        args=(-socket "$socket" -data "$TRIM_PKGVAR")
+        if [[ -x $TRIM_APPDEST/ffmpeg/ffmpeg ]]; then
+            args+=(-bundled "$TRIM_APPDEST/ffmpeg")
+        fi
+        nohup "$binary" "${args[@]}" 9>&- </dev/null >> "$logfile" 2>&1 &
+        printf '%s\n' "$!" > "$pidfile"
+        for ((i = 0; i < 150; i++)); do
+            if running && [[ -S $socket ]]; then
+                exit 0
+            fi
+            kill -0 "$(< "$pidfile")" 2>/dev/null || break
+            sleep 0.2
+        done
+        die "转码服务启动失败，请查看 $logfile"
+        ;;
+    stop)
+        if running; then
+            kill -TERM "$pid" 2>/dev/null || true
+            for ((i = 0; i < 50; i++)); do
+                running || break
+                sleep 0.2
+            done
+            running && die "转码服务仍在清理任务，请查看 $logfile"
+        fi
+        rm -f -- "$pidfile" "$socket"
+        ;;
+    status)
+        if ! running || [[ ! -S $socket ]]; then
+            exit 3
+        fi
+        ;;
+    *) exit 1 ;;
+esac

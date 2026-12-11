@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+
+"$(dirname -- "$0")/main" stop
+if [[ ${wizard_data_action:-keep} == delete ]]; then
+    : "${TRIM_PKGVAR:?}"
+    rm -f -- "$TRIM_PKGVAR/queue.json" "$TRIM_PKGVAR/service.log"
+fi

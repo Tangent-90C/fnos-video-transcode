@@ -1,0 +1,17 @@
+{
+  "version": "n9.1-10-g918444b930",
+  "ffmpegCommit": "918444b930d1a89176b21e131d013d26c53748c9",
+  "tag": "autobuild-2026-12-04-12-45",
+  "builderCommit": "451e14d68f79cb7aa7916ff7f50961fc306ffb1f",
+  "builderRun": "47331568418",
+  "archives": {
+    "amd64": {
+      "name": "ffmpeg-n9.1-10-g918444b930-linux64-gpl-9.1.tar.xz",
+      "sha256": "eb6c721a535b70cefe47de1b4c7bb767355e691cf568c2696eadbcb4eeed8fca"
+    },
+    "arm64": {
+      "name": "ffmpeg-n9.1-10-g918444b930-linuxarm64-gpl-9.1.tar.xz",
+      "sha256": "458ecf93fe57c7a09f6fee61c99eda63dd525f19e501edfa610e298ddc4ff7b0"
+    }
+  }
+}

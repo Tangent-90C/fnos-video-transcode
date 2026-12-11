@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Install Rust and FFmpeg
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Run tests
+        run: cargo +"$RUST_VERSION" test --locked
+
+  package:
+    if: github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - name: Install Rust and cargo-zigbuild
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$RUST_TARGET"
+          rustup override set "$RUST_VERSION"
+          cargo install cargo-zigbuild --version 0.24.1 --locked
+      - name: Install Zig and fnpack
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output zig.tar.xz \
+            https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          curl --fail --silent --show-error --location --retry 3 --output fnpack \
+            https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+          sha256sum --check <<'EOF'
+          70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  zig.tar.xz
+          f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  fnpack
+          EOF
+          tar -xf zig.tar.xz
+          chmod +x fnpack
+          printf '%s\n' "$PWD" "$PWD/zig-x86_64-linux-0.16.0" >> "$GITHUB_PATH"
+      - name: Build system FFmpeg package and verify checksum
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          python3 scripts/build.py --arch "$PACKAGE_ARCH" --system-ffmpeg --version-tag "$GITHUB_REF_NAME"
+          cd dist
+          sha256sum --check ./*.sha256

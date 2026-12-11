@@ -1,0 +1,4 @@
+{
+  "defaults": {"run-as": "package"},
+  "join-groups": ["render"]
+}

@@ -1,0 +1,21 @@
+[
+  {
+    "stepTitle": "卸载视频转码压缩",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "源视频和已导出的成品保存在各自的媒体目录。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_data_action",
+        "label": "应用数据",
+        "initValue": "keep",
+        "options": [
+          {"label": "保留队列、任务设置和日志", "value": "keep"},
+          {"label": "删除队列、任务设置和日志", "value": "delete"}
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,14 @@
+appname=video-transcode
+version=0.2.19
+display_name=视频转码压缩
+desc=将 NAS 中的视频转为 HEVC、VP9 或 AV1，支持纯音频和文件夹队列。
+platform=@PLATFORM@
+os_min_version=1.2.0401
+source=thirdparty
+maintainer=video-transcode contributors
+distributor=video-transcode contributors
+micro_app=true
+desktop_uidir=ui
+desktop_applaunchname=video-transcode.Application
+ctl_stop=true
+changelog=支持单独暂停与继续队列中的任务，新增二次确认的全部取消。

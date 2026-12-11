@@ -1,0 +1,8 @@
+/dist/
+/.cache/
+/video-transcode
+__pycache__/
+/target/
+/developer.key
+/developer.csr
+/developer.crt

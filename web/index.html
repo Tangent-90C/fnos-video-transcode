@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>视频转码压缩</title>
+  <link rel="stylesheet" href="/app/video-transcode/style.css">
+  <script src="/app/video-transcode/app.js" type="module"></script>
+</head>
+<body>
+  <main class="wrap workspace">
+    <div id="notice" class="notice" role="status" hidden></div>
+    <header class="workspace-header">
+      <h1>视频转码压缩</h1>
+      <button id="new-job" class="primary" type="button" disabled>＋ 新建转码</button>
+    </header>
+    <section class="panel queue" aria-labelledby="queue-title">
+      <header class="section-head">
+        <div class="queue-heading"><h2 id="queue-title">转换队列</h2><span id="queue-count" class="muted"></span><span id="queue-notice" role="status"></span></div>
+        <div class="actions">
+          <div class="queue-filters" role="group" aria-label="筛选任务">
+            <button type="button" class="quiet" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" class="quiet" data-filter="running" aria-pressed="false">进行中</button>
+            <button type="button" class="quiet" data-filter="done" aria-pressed="false">正常完成</button>
+            <button type="button" class="quiet" data-filter="failed" aria-pressed="false">异常</button>
+          </div>
+          <button id="pause-all" type="button" disabled>全部暂停</button>
+          <button id="resume-all" type="button" hidden>全部继续</button>
+          <button id="cancel-all" class="quiet" type="button" disabled>全部取消</button>
+          <button id="clear-done" class="quiet" type="button" disabled>清除正常完成</button>
+        </div>
+      </header>
+      <p id="queue-paused" class="hint pause-note" role="status" hidden>队列已暂停 · 新任务将等待，可单独继续某项任务</p>
+      <div id="jobs" class="jobs">
+        <p id="queue-empty" class="queue-empty">暂无转换任务</p>
+        <section class="job-group" aria-labelledby="pending-title" hidden>
+          <h3 id="pending-title">未完成或有异常</h3>
+          <div id="pending-jobs"></div>
+        </section>
+        <section class="job-group" aria-labelledby="completed-title" hidden>
+          <h3 id="completed-title">正常完成 <span id="completed-count" class="muted"></span></h3>
+          <div id="completed-jobs"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+  <dialog id="cancel-queue" aria-labelledby="cancel-queue-title" aria-describedby="cancel-queue-note">
+    <form method="dialog">
+      <h2 id="cancel-queue-title">取消全部未完成任务？</h2>
+      <p id="cancel-queue-note" class="hint">正在转码、已暂停和等待中的任务都会取消。重新运行时，转码会从头开始。</p>
+      <div class="actions">
+        <button type="submit" value="keep" autofocus>返回</button>
+        <button type="submit" value="cancel" class="danger">确认全部取消</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="composer" aria-labelledby="composer-title">
+    <header class="section-head composer-header">
+      <h2 id="composer-title">新建转码</h2>
+      <button id="close-composer" class="quiet" type="button">返回队列</button>
+    </header>
+    <div class="composer-content">
+      <div id="draft-notice" class="notice" role="status" hidden></div>
+      <div class="panels">
+        <section class="panel sources" aria-labelledby="source-title">
+          <header class="section-head">
+            <h2 id="source-title">素材</h2>
+            <span class="muted" id="count"></span>
+          </header>
+          <div class="actions">
+            <button id="files" class="primary" type="button">添加素材</button>
+            <button id="folder" type="button"><span aria-hidden="true">＋</span> 添加文件夹</button>
+            <button id="clear-sources" class="quiet" type="button" disabled>清空</button>
+          </div>
+          <label class="check folder-recursion"><input type="checkbox" id="include-subfolders"> 添加文件夹时包含子文件夹</label>
+          <button id="grant-selected" type="button" hidden>授权所选素材的目录</button>
+          <p id="local-selection-note" class="hint" hidden>素材和导出目录通过飞牛 OS 选择，请从飞牛打开应用。</p>
+          <div id="selection" class="selection">
+            <div class="empty"><div class="empty-mark" aria-hidden="true"></div><strong>还没有选择文件</strong><span>从 NAS 添加媒体文件或文件夹</span></div>
+          </div>
+        </section>
+
+        <form class="panel" id="options">
+          <header class="section-head"><h2>转码设置</h2></header>
+          <fieldset class="mode">
+            <legend class="sr-only">转换类型</legend>
+            <label><input type="radio" name="mode" value="video" checked><span>视频</span></label>
+            <label><input type="radio" name="mode" value="audio"><span>提取音频</span></label>
+          </fieldset>
+          <div id="video-fields" class="fields">
+            <label>视频编码<select name="codec"><option value="hevc">HEVC (H.265)</option><option value="vp9">VP9</option><option value="av1">AV1</option></select></label>
+            <label>画质与体积<select name="quality"><option value="compact">省空间</option><option value="standard" selected>标准</option><option value="high">高画质</option><option value="near-lossless">尽量无损</option></select></label>
+          </div>
+          <p class="hint" id="quality-note" hidden>尽量保留细节，输出文件可能更大。</p>
+          <div class="fields">
+            <label id="audio-only" hidden>音频格式<select name="audioFormat"></select></label>
+            <label>CPU 占用<select name="cpu"><option value="full">全速</option><option value="balanced" selected>均衡</option><option value="background">后台</option></select></label>
+            <label id="hardware-field">编码方式<select name="hardware"><option value="software">软件编码</option></select></label>
+          </div>
+          <p class="hint" id="cpu-note"></p>
+          <fieldset class="output">
+            <legend>输出目录</legend>
+            <label class="check"><input name="destination" type="radio" value="source" checked> 保存到源目录</label>
+            <label class="check"><input name="destination" type="radio" value="export"> 导出到其他目录</label>
+            <div id="export" hidden>
+              <button id="destination" type="button">选择导出目录</button>
+              <span id="destination-path" class="hint path"></span>
+            </div>
+            <p class="hint permission-note" id="output-note" role="alert" hidden></p>
+            <div class="actions output-check-actions" id="output-actions" hidden>
+              <button type="button" class="quiet" id="output-recheck">重新检查</button>
+              <button type="button" class="quiet" id="output-other">选择其他目录</button>
+            </div>
+          </fieldset>
+          <details class="more-settings" id="more-settings">
+            <summary>更多设置</summary>
+            <div class="fields">
+              <label>容器<select name="container"><option value="source" selected>随原视频格式</option><option value="mkv">MKV</option><option value="mp4">MP4</option></select></label>
+              <label>输出分辨率<select name="resolution"><option value="0">保持原分辨率</option><option value="2160">最高 2160p</option><option value="1080">最高 1080p</option><option value="720">最高 720p</option><option value="480">最高 480p</option></select></label>
+              <label>音轨<select name="audio"></select></label>
+            </div>
+            <p class="hint" id="container-note">原容器与所选编码不兼容时，输出 MKV。</p>
+            <label class="check"><input type="checkbox" id="force-reencode"> 强制重新转码，即使已有成品</label>
+            <label class="check"><input type="checkbox" id="delete-source" aria-describedby="delete-source-note"> 转码成功后删除原片</label>
+            <div id="delete-source-options" hidden>
+              <p class="hint" id="delete-source-note">成品保存并校验后永久删除原片。若存在未保留的轨道或章节，应用会保留原片。</p>
+              <label class="check"><input type="checkbox" id="delete-source-after-recovery" aria-describedby="recovery-note"> 坏帧容错转码成功后也删除原片</label>
+              <p class="hint" id="recovery-note">容错转码可能跳过或替代坏帧。只有成品通过完整解码检查，才会永久删除原片。</p>
+            </div>
+          </details>
+        </form>
+      </div>
+
+      <details class="panel engine-settings" id="engine-settings" hidden>
+        <summary>转码引擎</summary>
+        <label>FFmpeg 来源<select id="engine-choice"></select></label>
+        <p class="hint" id="engine-info"></p>
+      </details>
+    </div>
+    <footer class="composer-footer">
+      <button class="primary" id="submit" type="submit" form="options" disabled>加入队列</button>
+    </footer>
+  </dialog>
+</body>
+</html>
