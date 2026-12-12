@@ -1,5 +1,5 @@
 appname=video-transcode
-version=0.2.19
+version=0.2.20
 display_name=视频转码压缩
 desc=将 NAS 中的视频转为 HEVC、VP9 或 AV1，支持纯音频和文件夹队列。
 platform=@PLATFORM@
@@ -11,4 +11,4 @@ micro_app=true
 desktop_uidir=ui
 desktop_applaunchname=video-transcode.Application
 ctl_stop=true
-changelog=支持单独暂停与继续队列中的任务，新增二次确认的全部取消。
+changelog=扫描大目录时显示已找到的文件和检查进度，支持取消。连续 120 秒无进展才超时，当前层未找到素材时提示检查子文件夹选项。

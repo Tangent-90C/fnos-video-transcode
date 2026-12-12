@@ -2,9 +2,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString},
-    fs::{self, File},
+    fs::File,
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
@@ -25,6 +25,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mka", "alac", "mp2",
 ];
 const LEGACY_PREFIX: &str = ".fnos-transcode-";
+const ACL_BATCH: usize = 128;
 
 pub struct Access {
     client: reqwest::Client,
@@ -130,7 +131,7 @@ impl Access {
                 );
             }
         } else {
-            for chunk in paths.chunks(128) {
+            for chunk in paths.chunks(ACL_BATCH) {
                 let entries: Vec<Acl> = self
                     .call("trim.file.checkUserACL", json!({"uid": uid, "path": chunk}))
                     .await?;
@@ -216,7 +217,12 @@ impl Access {
         Ok(())
     }
 
-    pub async fn scan(&self, uid: u32, req: Selections) -> Result<ScanResult> {
+    pub async fn scan(
+        &self,
+        uid: u32,
+        req: Selections,
+        mut found: impl FnMut(&str),
+    ) -> Result<ScanResult> {
         ensure!(
             matches!(req.mode.as_str(), "video" | "audio"),
             "请选择视频或纯音频模式"
@@ -241,68 +247,102 @@ impl Access {
             .collect();
         // Visit overlapping recursive selections before shallow selections.
         pending.sort_by_key(|(_, recursive)| *recursive);
-        let mut candidates = BTreeSet::new();
+        let mut candidates = HashSet::new();
+        let mut add = async |path: String| -> Result<()> {
+            if candidates.insert(path.clone()) {
+                ensure!(
+                    candidates.len() <= MAX_BATCH,
+                    "每批最多添加 {MAX_BATCH} 个文件，请选择较小的目录范围"
+                );
+                let readable =
+                    tokio::task::spawn_blocking(move || open_source(&path).is_ok().then_some(path))
+                        .await?;
+                if let Some(path) = readable {
+                    found(&path);
+                    result.files.push(path);
+                }
+            }
+            Ok(())
+        };
         let mut visited = HashSet::new();
         while let Some((path, recursive)) = pending.pop() {
             if !visited.insert(path.clone()) {
                 continue;
             }
-            let entries = children(&path)?;
-            let paths: Vec<_> = entries
-                .into_iter()
-                .filter(|e| {
-                    if e.directory {
-                        recursive
-                    } else {
-                        media_file(&e.path, &req.mode)
+            let root = path.clone();
+            let dir = tokio::task::spawn_blocking(move || {
+                open_path(&root, libc::O_RDONLY | libc::O_DIRECTORY)
+            })
+            .await??;
+            let mut entries = tokio::fs::read_dir(fd_path(&dir)).await?;
+            let mut has_subfolders = false;
+            let mut has_media = false;
+            let mut exhausted = false;
+            while !exhausted {
+                let mut names = Vec::new();
+                let mut directories = Vec::new();
+                for _ in 0..ACL_BATCH {
+                    let Some(entry) = entries.next_entry().await? else {
+                        exhausted = true;
+                        break;
+                    };
+                    let Ok(name) = entry.file_name().into_string() else {
+                        continue;
+                    };
+                    if name.starts_with(LEGACY_PREFIX) {
+                        continue;
                     }
-                })
-                .collect();
-            let names: Vec<_> = paths.iter().map(|e| e.path.clone()).collect();
-            let acl = self.permissions(uid, &names).await?;
-            for entry in paths {
-                if !readable(&acl, &entry.path) {
-                    result.skipped += 1;
-                } else if entry.directory {
-                    pending.push((entry.path, true));
-                } else {
-                    candidates.insert(entry.path);
+                    let kind = entry.file_type().await?;
+                    if kind.is_dir() {
+                        has_subfolders = true;
+                        if !recursive {
+                            continue;
+                        }
+                    } else if kind.is_file() && media_file(&name, &req.mode) {
+                        has_media = true;
+                    } else {
+                        continue;
+                    }
+                    names.push(format!("{}/{name}", path.trim_end_matches('/')));
+                    directories.push(kind.is_dir());
+                }
+                let acl = self.permissions(uid, &names).await?;
+                for (name, directory) in names.into_iter().zip(directories) {
+                    if !readable(&acl, &name) {
+                        result.skipped += 1;
+                    } else if directory {
+                        pending.push((name, true));
+                    } else {
+                        add(name).await?;
+                    }
                 }
             }
-            ensure!(
-                candidates.len() <= MAX_BATCH,
-                "每批最多添加 {MAX_BATCH} 个文件，请选择较小的目录范围"
-            );
+            if !recursive && has_subfolders && !has_media {
+                result.shallow_empty_folders.push(path);
+            }
         }
-        let acl = self.permissions(uid, &req.files).await?;
-        for path in req.files {
-            if !readable(&acl, &path) || !media_file(&path, &req.mode) {
-                result.skipped += 1;
-            } else if granted(&grants, &path) {
-                candidates.insert(path);
-            } else if let Some(parent) = Path::new(&path)
-                .parent()
-                .and_then(Path::to_str)
-                .filter(|parent| self.valid(parent))
-            {
-                result.ungranted_folders.push(parent.into());
-            } else {
-                result.skipped += 1;
+        for chunk in req.files.chunks(ACL_BATCH) {
+            let acl = self.permissions(uid, chunk).await?;
+            for path in chunk {
+                if !readable(&acl, path) || !media_file(path, &req.mode) {
+                    result.skipped += 1;
+                } else if granted(&grants, path) {
+                    add(path.clone()).await?;
+                } else if let Some(parent) = Path::new(path)
+                    .parent()
+                    .and_then(Path::to_str)
+                    .filter(|parent| self.valid(parent))
+                {
+                    result.ungranted_folders.push(parent.into());
+                } else {
+                    result.skipped += 1;
+                }
             }
         }
         result.ungranted_folders.sort_unstable();
         result.ungranted_folders.dedup();
-        ensure!(
-            candidates.len() <= MAX_BATCH,
-            "每批最多添加 {MAX_BATCH} 个文件，请选择较小的目录范围"
-        );
-        for path in candidates {
-            if open_source(&path).is_ok() {
-                result.files.push(path);
-            } else {
-                result.skipped += 1;
-            }
-        }
+        result.skipped += candidates.len() - result.files.len();
+        result.files.sort_unstable();
         Ok(result)
     }
 }
@@ -400,28 +440,6 @@ pub fn open_source(path: &str) -> Result<File> {
     Ok(file)
 }
 
-fn children(path: &str) -> io::Result<Vec<Entry>> {
-    let dir = open_path(path, libc::O_RDONLY | libc::O_DIRECTORY)?;
-    let mut children = Vec::new();
-    for entry in fs::read_dir(fd_path(&dir))? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if name.starts_with(LEGACY_PREFIX) {
-            continue;
-        }
-        let kind = entry.file_type()?;
-        if kind.is_dir() || kind.is_file() {
-            children.push(Entry {
-                path: format!("{}/{name}", path.trim_end_matches('/')),
-                directory: kind.is_dir(),
-            });
-        }
-    }
-    Ok(children)
-}
-
 pub fn media_file(path: &str, mode: &str) -> bool {
     let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
         return false;
@@ -429,11 +447,6 @@ pub fn media_file(path: &str, mode: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
     VIDEO_EXTENSIONS.contains(&ext.as_str())
         || mode == "audio" && AUDIO_EXTENSIONS.contains(&ext.as_str())
-}
-
-struct Entry {
-    path: String,
-    directory: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -451,6 +464,8 @@ pub struct Selections {
 #[derive(Default, Serialize)]
 pub struct ScanResult {
     pub files: Vec<String>,
+    #[serde(rename = "shallowEmptyFolders", skip_serializing_if = "Vec::is_empty")]
+    shallow_empty_folders: Vec<String>,
     skipped: usize,
     #[serde(rename = "ungrantedFolders")]
     ungranted_folders: Vec<String>,
@@ -463,6 +478,7 @@ pub struct ScanResult {
 mod tests {
     use super::*;
     use axum::{Json, Router, http::HeaderMap, routing::post};
+    use std::fs;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -530,10 +546,15 @@ mod tests {
             mode: "video".into(),
             ..Selections::default()
         };
-        assert!(access.scan(1001, selected_folder(personal)).await.is_err());
         assert!(
             access
-                .scan(1000, selected_folder(&format!("{personal}-other")))
+                .scan(1001, selected_folder(personal), |_| {})
+                .await
+                .is_err()
+        );
+        assert!(
+            access
+                .scan(1000, selected_folder(&format!("{personal}-other")), |_| {})
                 .await
                 .is_err()
         );
@@ -574,11 +595,11 @@ mod tests {
             mode: "video".into(),
             ..Selections::default()
         };
-        let pending = access.scan(1000, selections()).await.unwrap();
+        let pending = access.scan(1000, selections(), |_| {}).await.unwrap();
         assert!(pending.files.is_empty());
         assert_eq!(pending.ungranted_folders, [format!("{personal}-other")]);
         assert_eq!(pending.skipped, 1);
-        let denied = access.scan(1001, selections()).await.unwrap();
+        let denied = access.scan(1001, selections(), |_| {}).await.unwrap();
         assert!(denied.ungranted_folders.is_empty());
         assert_eq!(denied.skipped, files.len());
         assert!(
@@ -616,11 +637,13 @@ mod tests {
             mode: "video".into(),
             ..Selections::default()
         };
+        let mut found = 0;
         let result = access
-            .scan(1000, selections(&folder.join("0.mp4")))
+            .scan(1000, selections(&folder.join("0.mp4")), |_| found += 1)
             .await
             .unwrap();
         assert_eq!(result.files.len(), MAX_BATCH);
-        assert!(access.scan(1000, selections(&extra)).await.is_err());
+        assert_eq!(found, MAX_BATCH);
+        assert!(access.scan(1000, selections(&extra), |_| {}).await.is_err());
     }
 }

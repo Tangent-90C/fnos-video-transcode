@@ -556,6 +556,58 @@ async fn skips_existing_target_and_keeps_distinct_sources_with_the_same_name() {
 }
 
 #[tokio::test]
+async fn scan_progress_and_shallow_folder_hint() {
+    let media = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let nested = media.path().join("子文件夹");
+    let empty = media.path().join("空目录");
+    fs::create_dir(&nested).unwrap();
+    fs::create_dir(&empty).unwrap();
+    for index in 0..256 {
+        fs::write(nested.join(format!("影片{index}.mp4")), "").unwrap();
+    }
+    let service = Service::start(media.path(), data.path()).await;
+    let request = json!({
+        "mode":"video", "folders":[media.path(), &empty],
+        "files":[nested.join("影片0.mp4")], "forceReencode":true
+    });
+    let shallow = service
+        .request(1000, "scan", Some(request))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(shallow["shallowEmptyFolders"], json!([media.path()]));
+    assert_eq!(shallow["files"].as_array().unwrap().len(), 1);
+
+    let mut scan = service
+        .client
+        .post(format!("{}/api/scan", service.url))
+        .header("X-Transcode-Request", "1")
+        .header("Accept", "application/x-ndjson")
+        .json(&json!({"mode":"video", "folders":[media.path()], "recursive":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scan.headers()["content-type"], "application/x-ndjson");
+    let mut first = vec![];
+    while !first.contains(&b'\n') {
+        first.extend(scan.chunk().await.unwrap().unwrap());
+    }
+    let progress: Value =
+        serde_json::from_slice(first.split(|&c| c == b'\n').next().unwrap()).unwrap();
+    assert!(progress["found"].as_u64().unwrap() > 0);
+    assert!(
+        progress["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| Path::new(p.as_str().unwrap()).starts_with(&nested))
+    );
+    drop(scan);
+}
+
+#[tokio::test]
 async fn ffmpeg_queue_and_restart() {
     if Command::new("ffmpeg")
         .arg("-version")

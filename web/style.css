@@ -38,6 +38,10 @@ button:disabled { cursor: default; opacity: .48; }
 .sources > .actions { margin-bottom: 13px; }
 input { accent-color: var(--accent); }
 .selection { flex: 1; min-height: 212px; max-height: 435px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: #111820; }
+#scanning { padding: 14px; }
+#scanning .section-head { margin-bottom: 6px; flex-wrap: wrap; }
+#scan-recent > div { margin-top: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sources:has(#scanning:not([hidden])) :is(#selection, .pager, #count) { display: none; }
 .empty { min-height: 212px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; color: var(--muted); text-align: center; padding: 18px; }
 .empty strong { color: #d9e2e9; font-weight: 600; }
 .empty-mark { width: 34px; height: 28px; margin-bottom: 3px; border: 1px solid #38505a; border-radius: 6px; position: relative; }

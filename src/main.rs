@@ -18,10 +18,10 @@ use axum::{
 };
 use engine::{Settings, cpu_count, inspect_dir, system_engine};
 use queue::{Queue, directory};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     env,
     fs::{self, Metadata, OpenOptions},
     net::SocketAddr,
@@ -36,7 +36,7 @@ use std::{
 use tokio::{
     net::{TcpListener, UnixListener},
     signal::unix::{SignalKind, signal},
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -255,9 +255,35 @@ async fn set_config(
     Json(json!({"engine": req.engine})).into_response()
 }
 
+#[derive(Default, Serialize)]
+struct ScanProgress {
+    found: usize,
+    recent: VecDeque<String>,
+    checked: Option<usize>,
+}
+
+async fn scan_idle(mut activity: watch::Receiver<ScanProgress>) {
+    while let Ok(Ok(())) = timeout(Duration::from_secs(120), activity.changed()).await {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn scan_timeout_restarts_on_discovery_and_probe() {
+    let (progress, updates) = watch::channel(ScanProgress::default());
+    let idle = scan_idle(updates);
+    tokio::pin!(idle);
+    let wait = Duration::from_secs(100);
+    assert!(timeout(wait, &mut idle).await.is_err());
+    progress.send_modify(|p| p.found += 1);
+    assert!(timeout(wait, &mut idle).await.is_err());
+    progress.send_modify(|p| p.checked = Some(1));
+    assert!(timeout(wait, &mut idle).await.is_err());
+    assert!(timeout(Duration::from_secs(21), idle).await.is_ok());
+}
+
 async fn scan(
     State(app): State<App>,
     axum::Extension(user): axum::Extension<User>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let req: Selections = match decode(body) {
@@ -267,23 +293,83 @@ async fn scan(
     if req.files.len() + req.folders.len() > MAX_BATCH || req.recursive_folders.len() > MAX_BATCH {
         return error(StatusCode::BAD_REQUEST, "批次文件数量过多");
     }
-    let scan = async {
+    let (progress, updates) = watch::channel(ScanProgress::default());
+    let activity = progress.subscribe();
+    let scan = async move {
         let filter = req.mode == "video" && !req.force_reencode;
-        let mut result = app.queue.access.scan(user.uid, req).await?;
+        let mut result = app
+            .queue
+            .access
+            .scan(user.uid, req, |path| {
+                progress.send_modify(|p| {
+                    p.found += 1;
+                    if p.recent.len() == 4 {
+                        p.recent.pop_front();
+                    }
+                    p.recent.push_back(path.to_owned());
+                });
+            })
+            .await?;
         if filter {
             (result.already_transcoded, result.unverified) =
-                filter_transcoded(&app, &mut result.files).await?;
+                filter_transcoded(&app, &mut result.files, |n| {
+                    progress.send_modify(|p| p.checked = Some(n));
+                })
+                .await?;
         }
         Ok::<_, anyhow::Error>(result)
     };
-    match timeout(Duration::from_secs(120), scan).await {
-        Ok(Ok(result)) => Json(result).into_response(),
-        Ok(Err(err)) => rejected(StatusCode::BAD_REQUEST, err),
-        Err(_) => error(StatusCode::BAD_REQUEST, "扫描目录超时"),
+    let run = async move {
+        tokio::select! {
+            result = scan => result,
+            _ = scan_idle(activity) => bail!("扫描超时：连续 120 秒未找到新文件或完成检查"),
+        }
+    };
+    const NDJSON: &str = "application/x-ndjson";
+    if !headers.get("accept").is_some_and(|v| v == NDJSON) {
+        return match run.await {
+            Ok(result) => Json(result).into_response(),
+            Err(err) => rejected(StatusCode::BAD_REQUEST, err),
+        };
     }
+
+    // The body owns the scan future: disconnecting drops the walk and its probe JoinSet.
+    let throttle = tokio::time::interval(Duration::from_millis(250));
+    let stream = futures_util::stream::unfold(
+        Some((Box::pin(run), updates, throttle)),
+        |state| async move {
+            let (mut run, mut updates, mut throttle) = state?;
+            let (line, next) = tokio::select! {
+                result = &mut run => {
+                    let line = match result {
+                        Ok(result) => serde_json::to_string(&result).unwrap(),
+                        Err(err) => json!({"error": format!("{err:#}")}).to_string(),
+                    };
+                    (line, None)
+                }
+                _ = async {
+                    throttle.tick().await;
+                    let _ = timeout(Duration::from_secs(10), updates.changed()).await;
+                } => {
+                    let line = serde_json::to_string(&*updates.borrow_and_update()).unwrap();
+                    (line, Some((run, updates, throttle)))
+                }
+            };
+            Some((Ok::<_, std::convert::Infallible>(line + "\n"), next))
+        },
+    );
+    (
+        [("content-type", NDJSON), ("x-accel-buffering", "no")],
+        Body::from_stream(stream),
+    )
+        .into_response()
 }
 
-async fn filter_transcoded(app: &App, paths: &mut Vec<String>) -> Result<(usize, usize)> {
+async fn filter_transcoded(
+    app: &App,
+    paths: &mut Vec<String>,
+    mut checked: impl FnMut(usize),
+) -> Result<(usize, usize)> {
     const PARALLEL: usize = 4;
     let mut checks = JoinSet::new();
     let mut entries = std::mem::take(paths).into_iter().enumerate();
@@ -292,6 +378,7 @@ async fn filter_transcoded(app: &App, paths: &mut Vec<String>) -> Result<(usize,
     let mut unverified = 0;
     let engine = app.queue.engine();
     loop {
+        checked(accepted.len() + marked);
         while checks.len() < PARALLEL {
             let Some((index, path)) = entries.next() else {
                 break;
@@ -480,7 +567,7 @@ async fn submit(
             Err(err) => return Err(rejected(StatusCode::FORBIDDEN, err)),
         }
         let (marked, unverified) = if req.settings.mode == "video" && !force_reencode {
-            filter_transcoded(&app, &mut req.inputs)
+            filter_transcoded(&app, &mut req.inputs, |_| {})
                 .await
                 .map_err(|err| rejected(StatusCode::SERVICE_UNAVAILABLE, err))?
         } else {

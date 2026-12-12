@@ -75,6 +75,14 @@
           <label class="check folder-recursion"><input type="checkbox" id="include-subfolders"> 添加文件夹时包含子文件夹</label>
           <button id="grant-selected" type="button" hidden>授权所选素材的目录</button>
           <p id="local-selection-note" class="hint" hidden>素材和导出目录通过飞牛 OS 选择，请从飞牛打开应用。</p>
+          <div id="scanning" class="selection" hidden>
+            <div class="section-head">
+              <span id="scan-status" role="status"></span>
+              <button id="cancel-scan" type="button">取消扫描</button>
+            </div>
+            <progress id="scan-progress" aria-labelledby="scan-status"></progress>
+            <div id="scan-recent" class="muted"></div>
+          </div>
           <div id="selection" class="selection">
             <div class="empty"><div class="empty-mark" aria-hidden="true"></div><strong>还没有选择文件</strong><span>从 NAS 添加媒体文件或文件夹</span></div>
           </div>

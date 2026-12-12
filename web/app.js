@@ -50,9 +50,11 @@ async function api(path, data, signal) {
     body: JSON.stringify(data),
     signal,
   };
+  if (path === "scan") request.headers.Accept = "application/x-ndjson";
   const result = await fetch(base + "/api/" + path, request);
   if (result.status === 204) return;
   if (path === "thumbnail" && result.ok) return result.blob();
+  if (path === "scan" && result.ok) return readScan(result.body, data.mode);
   const response = await result.json();
   if (!result.ok) throw Object.assign(new Error(response.error || "请求失败"), {status: result.status});
   return response;
@@ -376,7 +378,42 @@ function updateOptions() {
   availableControls();
 }
 
-let scanVersion = 0;
+let scanController;
+$("cancel-scan").addEventListener("click", () => scanController?.abort());
+
+function showProgress({found, recent, checked}, mode) {
+  const bar = $("scan-progress");
+  const count = `已找到 ${found} 个${mode === "video" ? "视频" : "媒体文件"}`;
+  if (checked == null) {
+    bar.removeAttribute("value");
+    $("scan-status").textContent = "正在扫描 · " + count;
+  } else {
+    bar.max = found;
+    bar.value = checked;
+    $("scan-status").textContent = `${count} · 已检查转码标记 ${checked}/${found}`;
+  }
+  const list = $("scan-recent");
+  list.replaceChildren();
+  for (const path of recent) appendText(list, "div", nameOf(path)).title = path;
+}
+
+async function readScan(body, mode) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) throw new Error("扫描连接已中断，请重试");
+    const lines = (pending + value).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      const update = JSON.parse(line);
+      if (update.error) throw new Error(update.error);
+      if (update.files) return update;
+      showProgress(update, mode);
+    }
+  }
+}
+
 async function checkOutput() {
   const note = $("output-note");
   const actions = $("output-actions");
@@ -399,32 +436,45 @@ async function checkOutput() {
   availableControls();
 }
 
-async function scan(addedFolder) {
-  const version = ++scanVersion;
-  selectionPager.page = 0;
+async function scan(addedFolder, addedFiles = []) {
+  const selectedFiles = addedFiles.length ? [...new Set([...files, ...addedFiles])] : files;
   const selectedFolders = addedFolder ? new Map(folders).set(addedFolder, includeSubfolders.checked) : folders;
-  if (!addedFolder) {
+  if (selectedFiles.length + selectedFolders.size === 0) {
     ungrantedFolders = [];
     preview = [];
     renderSelection();
-  }
-  if (files.length + selectedFolders.size === 0) {
     await checkOutput();
     return;
   }
   const mode = fields.mode.value;
   const forceReencode = mode === "video" && reencode.checked;
-  notice(mode === "video" && !forceReencode ? "正在扫描媒体文件并检查转码标记…" : "正在扫描媒体文件…");
   const recursive_folders = [...selectedFolders].filter(([, recursive]) => recursive).map(([path]) => path);
-  const result = await api("scan", {
-    files, folders: [...selectedFolders.keys()], recursive_folders, mode, forceReencode,
-  });
-  if (version !== scanVersion) return;
+  scanController = new AbortController();
+  const {signal} = scanController;
+  showProgress({found: 0, recent: []}, mode);
+  $("scanning").hidden = false;
+  let result;
+  try {
+    result = await api("scan", {
+      files: selectedFiles, folders: [...selectedFolders.keys()], recursive_folders, mode, forceReencode,
+    }, signal);
+    signal.throwIfAborted();
+  } finally {
+    scanController = null;
+    $("scanning").hidden = true;
+  }
+  selectionPager.page = 0;
+  files = selectedFiles;
+  for (const path of addedFiles) excludedFiles.delete(path);
   if (addedFolder) folders.set(addedFolder, selectedFolders.get(addedFolder));
   preview = result.files.filter((file) => !excludedFiles.has(file));
   ungrantedFolders = result.ungrantedFolders;
   renderSelection();
   const messages = filterMessages(result.alreadyTranscoded, result.unverified);
+  if (result.shallowEmptyFolders?.includes(addedFolder)) {
+    const media = mode === "video" ? "视频" : "媒体文件";
+    messages.unshift(`「${nameOf(addedFolder)}」当前层没有找到${media}，请勾选「添加文件夹时包含子文件夹」后重新添加。`);
+  }
   if (ungrantedFolders.length) messages.push("所选素材还有 " + ungrantedFolders.length + " 个目录待授权");
   if (result.skipped) messages.push("已跳过 " + result.skipped + " 个无法读取或格式不匹配的项目");
   notice(messages.join(" · "));
@@ -440,7 +490,9 @@ async function withBusy(action) {
   try {
     await action();
   } catch (error) {
-    if (!/cancel|取消/i.test(error.message)) notice(error.message, true);
+    if (error.name === "AbortError") {
+      if (composer.open) notice("已取消扫描");
+    } else if (!/cancel|取消/i.test(error.message)) notice(error.message, true);
   } finally {
     busy = false;
     availableControls();
@@ -449,11 +501,6 @@ async function withBusy(action) {
       else focused.focus({preventScroll: true});
     }
   }
-}
-
-function addFiles(paths) {
-  for (const path of paths) excludedFiles.delete(path);
-  files = [...new Set([...files, ...paths])];
 }
 
 async function pickDirectory(kind, title, okText) {
@@ -470,24 +517,22 @@ $("files").addEventListener("click", () => withBusy(async () => {
     directory: false, multiple: true, accept: extensions.map((ext) => "." + ext),
     title: "选择媒体文件", sidebarGroup: pickerGroups,
   }, {kind: "media"});
-  if (paths?.length) {
-    addFiles(paths);
-    await scan();
-  }
+  if (paths?.length) await scan(undefined, paths);
 }));
 $("folder").addEventListener("click", () => withBusy(async () => {
   const path = await pickDirectory("folder", "选择源文件夹", "添加文件夹");
   if (path) await scan(path);
 }));
 $("grant-selected").addEventListener("click", () => withBusy(async () => {
+  let paths;
   try {
-    const paths = await requestAuthorization("authorizeUserFile", {
+    paths = await requestAuthorization("authorizeUserFile", {
       path: ungrantedFolders[0],
     }, {kind: "media-directory"});
-    if (paths) await scan();
   } catch (error) {
     throw new Error("素材目录授权失败。也可从「添加文件夹」中授权目录。 " + error.message);
   }
+  if (paths) await scan();
 }));
 $("clear-sources").addEventListener("click", () => withBusy(async () => {
   files = [];
@@ -520,7 +565,16 @@ form.addEventListener("change", (event) => {
       notice("正在处理文件选择，请稍候");
       return;
     }
-    withBusy(scan);
+    withBusy(async () => {
+      try {
+        await scan();
+      } catch (error) {
+        if (event.target === reencode) reencode.checked = !reencode.checked;
+        else fields.mode.value = fields.mode.value === "video" ? "audio" : "video";
+        updateOptions();
+        throw error;
+      }
+    });
   }
 });
 form.addEventListener("submit", (event) => {
@@ -583,6 +637,7 @@ function openComposer() {
 $("new-job").addEventListener("click", openComposer);
 $("close-composer").addEventListener("click", () => composer.close());
 composer.addEventListener("close", () => {
+  scanController?.abort();
   deleteSource.checked = false;
   deleteSourceAfterRecovery.checked = false;
   $("delete-source-options").hidden = true;
@@ -611,13 +666,12 @@ async function restoreAuthorization(returned) {
   openComposer();
   const granted = result.status === "success" ? selectedPaths(result.path ?? []) : [];
   await withBusy(async () => {
-    if (pickerContext.kind === "media" && granted.length) addFiles(granted);
     if (pickerContext.kind === "export" && granted.length) setExport(granted[0]);
     const addedFolder = pickerContext.kind === "folder" ? granted[0] : undefined;
     try {
-      await scan(addedFolder);
+      await scan(addedFolder, pickerContext.kind === "media" ? granted : []);
     } catch (error) {
-      if (addedFolder) await scan();
+      if (addedFolder && error.name !== "AbortError") await scan();
       throw error;
     }
     if (result.status !== "success" && result.status !== "cancel") notice("飞牛未授予访问权限", true);
