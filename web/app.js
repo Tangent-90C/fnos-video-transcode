@@ -43,8 +43,26 @@ sdk.ready().then(
   () => { hostConnected = false; },
 ).finally(availableControls);
 
+function parseReply(text, status = 200) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // The fnOS gateway can return plain text instead of the application's JSON.
+  }
+  const message = data?.error ?? data?.message ?? (typeof data === "string" ? data : text);
+  if (status === 401 || (typeof message === "string" && message.trim().toLowerCase() === "invalid token")) {
+    throw new Error("飞牛登录状态已失效，请从飞牛桌面重新打开应用");
+  }
+  if (data?.error) throw new Error(data.error);
+  if (status === 403) throw new Error("访问被拒绝，请检查当前账号的权限");
+  if (status >= 400) throw new Error(`请求失败（HTTP ${status}）`);
+  if (!data || typeof data !== "object") throw new Error("服务返回了无法识别的数据");
+  return data;
+}
+
 async function api(path, data, signal) {
-  const request = data === undefined ? {} : {
+  const request = data === undefined ? {signal: AbortSignal.timeout(15000)} : {
     method: "POST",
     headers: {"Content-Type": "application/json", "X-Transcode-Request": "1"},
     body: JSON.stringify(data),
@@ -52,12 +70,11 @@ async function api(path, data, signal) {
   };
   if (path === "scan") request.headers.Accept = "application/x-ndjson";
   const result = await fetch(base + "/api/" + path, request);
-  if (result.status === 204) return;
-  if (path === "thumbnail" && result.ok) return result.blob();
-  if (path === "scan" && result.ok) return readScan(result.body, data.mode);
-  const response = await result.json();
-  if (!result.ok) throw Object.assign(new Error(response.error || "请求失败"), {status: result.status});
-  return response;
+  if (result.status === 204 && data !== undefined) return;
+  const type = result.headers.get("content-type") || "";
+  if (path === "thumbnail" && result.ok && type.startsWith("image/")) return result.blob();
+  if (path === "scan" && result.ok && type.startsWith("application/x-ndjson")) return readScan(result.body, data.mode);
+  return parseReply(await result.text(), result.status);
 }
 
 function notice(message, failed = false, inQueue = false) {
@@ -402,12 +419,11 @@ async function readScan(body, mode) {
   let pending = "";
   while (true) {
     const {done, value} = await reader.read();
-    if (done) throw new Error("扫描连接已中断，请重试");
-    const lines = (pending + value).split("\n");
+    if (done && !pending) throw new Error("扫描连接已中断，请重试");
+    const lines = (pending + (done ? "\n" : value)).split("\n");
     pending = lines.pop();
     for (const line of lines) {
-      const update = JSON.parse(line);
-      if (update.error) throw new Error(update.error);
+      const update = parseReply(line);
       if (update.files) return update;
       showProgress(update, mode);
     }
@@ -620,11 +636,7 @@ form.addEventListener("submit", (event) => {
     outputReady = false;
     composer.close();
     queueNotice(result.added, result.alreadyTranscoded, result.unverified);
-    try {
-      await updateJobs();
-    } catch (error) {
-      notice(error.message, true, true);
-    }
+    await updateJobs();
     $("queue-title").scrollIntoView({block: "nearest"});
   });
 });
@@ -695,17 +707,40 @@ function jobAction(id, action) {
   };
 }
 
+function connectionNotice(error) {
+  const node = $("connection-notice");
+  node.hidden = !error;
+  if (!error) return;
+  const reason = error instanceof TypeError || error.name === "TimeoutError" ? "暂时无法连接转码服务" : error.message;
+  const message = reason + "。正在自动重试" + (queueJobs.length ? "，当前进度可能不是最新的。" : "。");
+  if (node.textContent !== message) node.textContent = message;
+}
+
 async function updateJobs() {
   const request = ++queueRequest;
-  const response = await fetch(base + "/api/jobs", {
-    cache: "no-store",
-    headers: queueEtag ? {"If-None-Match": queueEtag} : {},
-  });
-  if (response.status === 304) return;
-  const jobs = await response.json();
+  let response, jobs;
+  try {
+    response = await fetch(base + "/api/jobs", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000),
+      headers: queueEtag ? {"If-None-Match": queueEtag} : {},
+    });
+    if (response.status !== 304) {
+      jobs = parseReply(await response.text(), response.status);
+      if (!Array.isArray(jobs) || jobs.some(job => !job?.id || !job.input || !job.settings)) {
+        throw new Error("队列数据格式异常");
+      }
+    }
+  } catch (error) {
+    if (request < queueReceived) return;
+    queueReceived = request;
+    connectionNotice(error);
+    return;
+  }
   if (request < queueReceived) return;
   queueReceived = request;
-  if (!response.ok) throw new Error(jobs.error || "读取队列失败");
+  connectionNotice();
+  if (response.status === 304) return;
   queueEtag = response.headers.get("ETag");
   queuePaused = response.headers.get("X-Queue-Paused") === "1";
   queueJobs = jobs;
@@ -1025,20 +1060,22 @@ fields.audioFormat.replaceChildren(...["aac", "opus", "flac"].map((value) => new
 updateOptions();
 async function poll() {
   try {
+    if (!config) {
+      const result = await api("config");
+      if (!result.engines || !result.engine) throw new Error("转码配置格式异常");
+      config = result;
+      renderEngine();
+      if (!config.engines[config.engine]?.ready) notice($("engine-info").textContent, true);
+      restoreAuthorization(authorization).catch((error) => notice(error.message, true));
+    }
     await updateJobs();
   } catch (error) {
-    notice(error.message, true, true);
+    connectionNotice(error);
   } finally {
-    const active = queueJobs.some(jobUnfinished);
+    const active = $("connection-notice").hidden && queueJobs.some(jobUnfinished);
     const delay = active ? (document.hidden ? 5000 : 1500) : (document.hidden ? 15000 : 5000);
     setTimeout(poll, delay);
   }
 }
 const authorization = readAuthReturn();
-api("config").then(async (result) => {
-  config = result;
-  renderEngine();
-  if (!config.engines[config.engine]?.ready) notice($("engine-info").textContent, true);
-  poll();
-  await restoreAuthorization(authorization);
-}).catch((error) => notice(error.message, true));
+poll();
