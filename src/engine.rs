@@ -701,7 +701,7 @@ async fn run_with_stderr(
         if detail.is_empty() {
             bail!("{status}");
         }
-        bail!("{detail}");
+        bail!("{status}\n{detail}");
     }
     Ok((stdout?, stderr))
 }
@@ -1449,6 +1449,27 @@ mod tests {
             "{mode}: {cpu}s CPU"
         );
         eprintln!("{mode}: {cpu:.3}s CPU in 1.2s");
+    }
+
+    #[tokio::test]
+    async fn reports_termination_signal_with_stderr() {
+        let args = [
+            "-c".into(),
+            "echo 'libva info: va_openDriver() returns 0' >&2; kill -KILL $$".into(),
+        ];
+        let error = run(
+            media_command(Path::new("/bin/sh"), &args),
+            "balanced",
+            &[],
+            &CancellationToken::new(),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("signal: 9"), "{error}");
+        assert!(error.contains("va_openDriver() returns 0"), "{error}");
     }
 
     #[tokio::test]
