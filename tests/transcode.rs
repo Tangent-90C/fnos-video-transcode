@@ -204,6 +204,34 @@ fn no_staging_dirs(media: &Path) {
 }
 
 #[tokio::test]
+async fn missing_queued_source_is_not_a_permission_error() {
+    let media = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let source = media.path().join("录像.mp4");
+    let target = media.path().join("录像_hevc.mp4");
+    ffmpeg(&source, "1", "mpeg4", "aac");
+    let service = Service::start(media.path(), data.path()).await;
+    let action = |route| service.request(1000, route, Some(json!({})));
+    assert_eq!(action("jobs/pause").await.status(), 204);
+    service
+        .submit(1000, &source, "hevc", "source", "copy", "balanced")
+        .await;
+    fs::rename(&source, &target).unwrap();
+    let original = fs::read(&target).unwrap();
+    assert_eq!(action("jobs/resume").await.status(), 204);
+    let jobs = service
+        .wait(1000, |jobs| jobs[0]["status"] == "failed")
+        .await;
+    let error = jobs[0]["error"].as_str().unwrap();
+    assert!(
+        error.contains("源文件不存在") && !error.contains("权限"),
+        "{error}"
+    );
+    assert!(jobs[0].get("result").is_none());
+    assert_eq!(fs::read(target).unwrap(), original);
+}
+
+#[tokio::test]
 async fn removes_source_only_after_successful_opt_in() {
     if Command::new("ffmpeg")
         .arg("-version")
@@ -683,6 +711,7 @@ async fn ffmpeg_queue_and_restart() {
         .json::<Value>()
         .await
         .unwrap();
+    assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         conf["engines"][conf["engine"].as_str().unwrap()]["ready"],
         true,

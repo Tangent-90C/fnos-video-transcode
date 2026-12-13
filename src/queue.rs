@@ -583,18 +583,11 @@ impl Queue {
     }
 
     async fn check_paths(&self, job: &Job, output: bool, cancel: &CancellationToken) -> Result<()> {
-        let check = timeout(Duration::from_secs(30), async {
-            if output {
-                self.access
-                    .check_job(job.owner, &job.input, job.directory())
-                    .await
-            } else {
-                self.access
-                    .require_source(job.owner, &job.input)
-                    .await
-                    .with_context(|| format!("检查源文件读取权限 {}", job.input))
-            }
-        });
+        let check = timeout(
+            Duration::from_secs(30),
+            self.access
+                .check_job(job.owner, &job.input, output.then(|| job.directory())),
+        );
         tokio::select! {
             result = check => result.context("检查文件权限超时")?,
             _ = cancel.cancelled() => bail!("任务已取消"),

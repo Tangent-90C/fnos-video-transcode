@@ -221,11 +221,10 @@ async fn config(
     State(app): State<App>,
     axum::Extension(user): axum::Extension<User>,
 ) -> Json<serde_json::Value> {
-    Json(
-        json!({"engine": app.queue.engine(), "engines": app.queue.engines,
+    Json(json!({"version": env!("CARGO_PKG_VERSION"),
+        "engine": app.queue.engine(), "engines": app.queue.engines,
         "videoExtensions": access::VIDEO_EXTENSIONS, "audioExtensions": access::AUDIO_EXTENSIONS,
-        "cpuCount": cpu_count(), "admin": user.admin, "local": app.local, "uid": user.uid}),
-    )
+        "cpuCount": cpu_count(), "admin": user.admin, "local": app.local, "uid": user.uid}))
 }
 
 #[derive(Deserialize)]

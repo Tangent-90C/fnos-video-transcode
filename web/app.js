@@ -1064,6 +1064,7 @@ async function poll() {
       const result = await api("config");
       if (!result.engines || !result.engine) throw new Error("转码配置格式异常");
       config = result;
+      $("app-version").textContent = "v" + config.version;
       renderEngine();
       if (!config.engines[config.engine]?.ready) notice($("engine-info").textContent, true);
       restoreAuthorization(authorization).catch((error) => notice(error.message, true));

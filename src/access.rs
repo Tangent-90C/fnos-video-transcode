@@ -15,6 +15,8 @@ use std::{
 };
 
 pub const DENIED: &str = "路径未授权，或当前用户没有所需的读写权限";
+const SOURCE_MISSING: &str =
+    "源文件不存在，可能已被移动或删除。请检查原路径或确认输出目录中是否已有转码成品";
 pub const MAX_BATCH: usize = 10_000;
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "mov", "avi", "webm", "m4v", "ts", "mts", "m2ts", "mpg", "mpeg", "wmv", "flv",
@@ -183,16 +185,30 @@ impl Access {
         open_source(path)
     }
 
-    pub async fn check_job(&self, uid: u32, input: &str, output: &str) -> Result<()> {
+    pub async fn check_job(&self, uid: u32, input: &str, output: Option<&str>) -> Result<()> {
         let grants = self.grants(uid).await?;
-        let acl = self
-            .permissions(uid, &[input.into(), output.into()])
-            .await?;
-        ensure!(
-            readable(&acl, input) && granted(&grants, input),
-            "{DENIED} {input}"
-        );
-        require_output(&grants, &acl, output)
+        let mut paths = vec![input.to_owned()];
+        if let Some(output) = output {
+            paths.push(output.to_owned());
+        }
+        let acl = self.permissions(uid, &paths).await?;
+        ensure!(granted(&grants, input), "{DENIED} {input}");
+        if !readable(&acl, input) {
+            // A missing file can also have no readable ACL. Only check inside a readable grant.
+            if let Some(parent) = Path::new(input).parent().and_then(Path::to_str)
+                && granted(&grants, parent)
+                && readable(&self.permissions(uid, &[parent.into()]).await?, parent)
+                && open_path(input, libc::O_PATH)
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            {
+                anyhow::bail!("{SOURCE_MISSING}");
+            }
+            anyhow::bail!("{DENIED} {input}");
+        }
+        if let Some(output) = output {
+            require_output(&grants, &acl, output)?;
+        }
+        Ok(())
     }
 
     pub async fn check_source_delete(&self, uid: u32, input: &str, parent: &str) -> Result<()> {
@@ -435,7 +451,10 @@ pub fn open_path(path: &str, flags: i32) -> io::Result<File> {
 }
 
 pub fn open_source(path: &str) -> Result<File> {
-    let file = open_path(path, libc::O_RDONLY)?;
+    let file = match open_path(path, libc::O_RDONLY) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => anyhow::bail!("{SOURCE_MISSING}"),
+        result => result?,
+    };
     ensure!(file.metadata()?.is_file(), "输入必须是可读取的普通文件");
     Ok(file)
 }
@@ -521,7 +540,7 @@ mod tests {
                             let path = p.as_str().unwrap();
                             json!({
                                 "Path":p,
-                                "Readable":uid == 1000 && !revoked.load(Ordering::Relaxed),
+                                "Readable":uid == 1000 && !path.ends_with("/missing.mp4") && !revoked.load(Ordering::Relaxed),
                                 "Writable":path.ends_with("/sample.mp4"),
                                 "deletable":path.ends_with("/deletable.mp4"),
                             })
@@ -559,6 +578,17 @@ mod tests {
                 .is_err()
         );
         let source = format!("{personal}/sample.mp4");
+        let missing = format!("{personal}/missing.mp4");
+        for output in [None, Some(personal)] {
+            assert_eq!(
+                access
+                    .check_job(1000, &missing, output)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                SOURCE_MISSING
+            );
+        }
         let ungranted = format!("{personal}-other/sample.mp4");
         assert!(access.require_source(1000, &source).await.is_ok());
         assert_eq!(
@@ -612,6 +642,14 @@ mod tests {
         );
         revoked.store(true, Ordering::Relaxed);
         assert!(access.require_source(1000, &source).await.is_err());
+        assert_eq!(
+            access
+                .check_job(1000, &missing, None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            format!("{DENIED} {missing}")
+        );
         gateway.abort();
     }
 
