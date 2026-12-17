@@ -460,12 +460,20 @@ pub fn open_source(path: &str) -> Result<File> {
 }
 
 pub fn media_file(path: &str, mode: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+    let Some(name) = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+    else {
         return false;
     };
-    let ext = ext.to_ascii_lowercase();
-    VIDEO_EXTENSIONS.contains(&ext.as_str())
-        || mode == "audio" && AUDIO_EXTENSIONS.contains(&ext.as_str())
+    if name.ends_with(".d.ts") || name.ends_with(".d.mts") {
+        return false;
+    }
+    let Some(ext) = Path::new(&name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    VIDEO_EXTENSIONS.contains(&ext) || mode == "audio" && AUDIO_EXTENSIONS.contains(&ext)
 }
 
 #[derive(Default, Deserialize)]

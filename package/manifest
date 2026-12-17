@@ -1,5 +1,5 @@
 appname=video-transcode
-version=0.2.22
+version=0.2.23
 display_name=视频转码压缩
 desc=将 NAS 中的视频转为 HEVC、VP9 或 AV1，支持纯音频和文件夹队列。
 platform=@PLATFORM@
@@ -11,4 +11,4 @@ micro_app=true
 desktop_uidir=ui
 desktop_applaunchname=video-transcode.Application
 ctl_stop=true
-changelog=修复排队期间源文件被移动或删除后误报权限不足的问题。应用标题右侧显示当前版本号。
+changelog=排除 TypeScript 声明文件（.d.ts、.d.mts），避免误当成视频；允许 FFmpeg 自动修正封装 DTS，避免勾选删除原片时误失败。

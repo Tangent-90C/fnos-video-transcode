@@ -1,6 +1,9 @@
 use crate::{
     access::{Access, fd_path, open_path, open_source},
-    engine::{EncodeControl, EncodeProgress, Engine, MediaInfo, Settings, has_decode_error},
+    engine::{
+        EncodeControl, EncodeProgress, Engine, MediaInfo, Settings, has_decode_error,
+        has_mux_timestamp_error,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -719,6 +722,7 @@ impl Queue {
         job.output_incomplete = true;
 
         let mut recovered_decode_error = false;
+        let mut mux_timestamp_retry = false;
         let result = async {
             self.replace(&mut self.shared.lock().unwrap(), job.clone())?;
             self.begin_encoding(job.owner, cancel, &mut pause).await?;
@@ -766,6 +770,33 @@ impl Queue {
                     .await
             };
             let mut encoding = encode(&options, pause.clone()).await;
+            if delete_source
+                && encoding
+                    .as_ref()
+                    .is_err_and(|err| has_mux_timestamp_error(&err.root_cause().to_string()))
+            {
+                ensure!(!cancel.is_cancelled(), "任务已取消");
+                output.set_len(0).context("清空临时输出文件")?;
+                {
+                    let mut shared = self.shared.lock().unwrap();
+                    if let Some(current) =
+                        shared.state.jobs.iter_mut().find(|item| item.id == job.id)
+                    {
+                        current.progress = 0.0;
+                        current.speed = 0.0;
+                        current.eta_seconds = None;
+                        current.written_bytes = None;
+                        current.error = "封装时间戳异常，正在让 FFmpeg 自动修正".into();
+                    }
+                    shared.changed(job.owner);
+                }
+                let mut settings = options.clone();
+                settings.delete_source = false;
+                encoding = encode(&settings, pause.clone())
+                    .await
+                    .context("让 FFmpeg 修正时间戳时转码失败");
+                mux_timestamp_retry = true;
+            }
             let mut retried = false;
             if delete_source
                 && encoding
@@ -883,7 +914,7 @@ impl Queue {
                     "原片含有成品未保留的轨道或章节"
                 );
                 let verified = output.metadata()?;
-                if recovered_decode_error {
+                if recovered_decode_error || mux_timestamp_retry {
                     {
                         let mut shared = self.shared.lock().unwrap();
                         if let Some(current) =
@@ -892,7 +923,12 @@ impl Queue {
                             current.written_bytes = Some(job.copy_size);
                             current.speed = 0.0;
                             current.eta_seconds = None;
-                            current.error = "容错转码已完成，正在完整解码检查成品".into();
+                            current.error = if recovered_decode_error {
+                                "容错转码已完成，正在完整解码检查成品"
+                            } else {
+                                "时间戳已由 FFmpeg 自动修正，正在完整解码检查成品"
+                            }
+                            .into();
                         }
                         shared.changed(job.owner);
                     }

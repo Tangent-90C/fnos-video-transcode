@@ -584,6 +584,49 @@ async fn skips_existing_target_and_keeps_distinct_sources_with_the_same_name() {
 }
 
 #[tokio::test]
+async fn typescript_declarations_are_not_media() {
+    let media = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let declaration = media.path().join("index.d.ts");
+    let uppercase = media.path().join("INDEX.D.TS");
+    let module = media.path().join("types.d.mts");
+    let video = media.path().join("录像.ts");
+    fs::write(&declaration, "export {};\n").unwrap();
+    fs::write(&uppercase, "export {};\n").unwrap();
+    fs::write(&module, "export {};\n").unwrap();
+    fs::write(&video, "").unwrap();
+    let service = Service::start(media.path(), data.path()).await;
+    let scanned = service
+        .request(
+            1000,
+            "scan",
+            Some(json!({
+                "mode":"video", "folders":[media.path()],
+                "recursive":true, "forceReencode":true
+            })),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(scanned["files"], json!([video]));
+    let rejected = service
+        .request(
+            1000,
+            "jobs",
+            Some(json!({
+                "inputs":[declaration],
+                "settings":{"mode":"video", "codec":"hevc", "container":"source",
+                    "audio":"copy", "cpu":"balanced", "quality":"standard",
+                    "resolution":0, "output":""}
+            })),
+        )
+        .await;
+    assert_eq!(rejected.status(), 400);
+    assert!(service.jobs(1000).await.is_empty());
+}
+
+#[tokio::test]
 async fn scan_progress_and_shallow_folder_hint() {
     let media = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();

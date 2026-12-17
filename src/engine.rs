@@ -105,6 +105,10 @@ pub fn has_decode_error(log: &str) -> bool {
         || log.contains("error while decoding")
 }
 
+pub fn has_mux_timestamp_error(log: &str) -> bool {
+    log.contains("Non-monotonic DTS") && log.contains("Error submitting a packet to the muxer")
+}
+
 impl Settings {
     fn hardware_method(&self) -> Option<HardwareMethod> {
         self.hardware_method
@@ -1332,6 +1336,16 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_mux_non_monotonic_dts_error() {
+        let log = "Non-monotonic DTS; previous: 9816576, current: 9791488; Error submitting a packet to the muxer: Invalid argument";
+        assert!(has_mux_timestamp_error(log));
+        assert!(!has_mux_timestamp_error(
+            "Non-monotonic DTS; previous: 1, current: 0;"
+        ));
+        assert!(!has_mux_timestamp_error("corrupt decoded frame"));
+    }
 
     #[test]
     fn hardware_selection_uses_the_requested_backend_and_keeps_legacy_vaapi() {
