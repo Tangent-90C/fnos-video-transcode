@@ -186,6 +186,7 @@ fn routes(app: App) -> Router {
         .route("/api/output", post(output))
         .route("/api/jobs", get(jobs).post(submit))
         .route("/api/jobs/clear", post(clear))
+        .route("/api/jobs/clear-abnormal", post(clear_abnormal))
         .route("/api/jobs/cancel", post(cancel_all))
         .route(
             "/api/jobs/pause",
@@ -611,6 +612,13 @@ async fn submit(
 
 async fn clear(State(app): State<App>, axum::Extension(user): axum::Extension<User>) -> Response {
     action(&app, user, "", "clear")
+}
+
+async fn clear_abnormal(
+    State(app): State<App>,
+    axum::Extension(user): axum::Extension<User>,
+) -> Response {
+    action(&app, user, "", "clear-abnormal")
 }
 
 async fn cancel_all(

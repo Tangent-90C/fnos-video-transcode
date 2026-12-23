@@ -207,6 +207,15 @@ pub fn directory<'a>(input: &'a str, settings: &'a Settings) -> &'a str {
         .unwrap_or("/")
 }
 
+fn completed_normally(job: &Job) -> bool {
+    matches!(job.status.as_str(), "done" | "skipped") && job.error.is_empty()
+}
+
+fn clearable_abnormal(job: &Job) -> bool {
+    matches!(job.status.as_str(), "failed" | "canceled")
+        || (matches!(job.status.as_str(), "done" | "skipped") && !job.error.is_empty())
+}
+
 impl Queue {
     pub fn open(
         data: PathBuf,
@@ -426,11 +435,15 @@ impl Queue {
             return Ok(Some(()));
         }
         let mut next = shared.state.clone();
-        if action == "clear" {
+        if matches!(action, "clear" | "clear-abnormal") {
+            let abnormal = action == "clear-abnormal";
             next.jobs.retain(|job| {
                 job.owner != owner
-                    || !matches!(job.status.as_str(), "done" | "skipped")
-                    || !job.error.is_empty()
+                    || if abnormal {
+                        !clearable_abnormal(job)
+                    } else {
+                        !completed_normally(job)
+                    }
             });
         } else {
             let Some(index) = next
@@ -1289,6 +1302,36 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn clear_abnormal_only_matches_finished_error_records() {
+        let job = |status: &str, error: &str| Job {
+            status: status.into(),
+            error: error.into(),
+            ..Job::default()
+        };
+        for (status, error) in [
+            ("failed", ""),
+            ("canceled", ""),
+            ("done", "未能删除原片"),
+            ("skipped", "提示"),
+        ] {
+            assert!(clearable_abnormal(&job(status, error)));
+        }
+        for (status, error) in [
+            ("waiting", ""),
+            ("waiting", "临时提示"),
+            ("running", "正在自动修正时间戳"),
+            ("paused", ""),
+            ("done", ""),
+            ("skipped", ""),
+        ] {
+            assert!(!clearable_abnormal(&job(status, error)));
+        }
+        assert!(completed_normally(&job("done", "")));
+        assert!(completed_normally(&job("skipped", "")));
+        assert!(!completed_normally(&job("done", "输出处理失败")));
+    }
 
     #[test]
     fn preserves_a_replaced_or_modified_source() {

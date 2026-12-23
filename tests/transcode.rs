@@ -229,6 +229,8 @@ async fn missing_queued_source_is_not_a_permission_error() {
     );
     assert!(jobs[0].get("result").is_none());
     assert_eq!(fs::read(target).unwrap(), original);
+    assert_eq!(action("jobs/clear-abnormal").await.status(), 204);
+    assert!(service.jobs(1000).await.is_empty());
 }
 
 #[tokio::test]

@@ -46,7 +46,7 @@ python3 scripts/build.py --arch amd64 --system-ffmpeg
 python3 scripts/build.py --arch arm64 --system-ffmpeg
 ```
 
-构建将 FPK 和 SHA-256 文件写入 `dist/`。默认生成本地调试用的无签名包。填写发布版本的 `--version-tag v0.2.23` 可校验标签与构建版本，配置飞牛开发者证书后加 `--sign` 可生成签名包。[飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)
+构建将 FPK 和 SHA-256 文件写入 `dist/`。默认生成本地调试用的无签名包。填写发布版本的 `--version-tag v0.2.24` 可校验标签与构建版本，配置飞牛开发者证书后加 `--sign` 可生成签名包。[飞牛应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)
 
 内置版构建会按版本锁校验 FFmpeg 归档，保留 GPL 许可证和源码信息。下载归档缓存到 `.cache/ffmpeg/`，也可用 `--ffmpeg-archive` 指定同一份归档。
 

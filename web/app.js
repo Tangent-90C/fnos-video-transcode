@@ -695,13 +695,13 @@ function jobAction(id, action) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      await api(id ? "jobs/" + id + "/" + action : "jobs/clear", {});
+      await api(id ? "jobs/" + id + "/" + action : "jobs/" + action, {});
       await updateJobs();
       if (action === "reencode") queueNotice(1);
     } catch (error) {
       notice(error.message, true, true);
     } finally {
-      if (action === "clear") renderJobs();
+      if (action === "clear" || action === "clear-abnormal") renderJobs();
       else button.disabled = false;
     }
   };
@@ -906,6 +906,11 @@ function completedNormally(job) {
   return (job.status === "done" || job.status === "skipped") && !job.error;
 }
 
+function clearableAbnormal(job) {
+  return job.status === "failed" || job.status === "canceled"
+    || ((job.status === "done" || job.status === "skipped") && Boolean(job.error));
+}
+
 function jobUnfinished(job) {
   return job.status === "waiting" || job.status === "running" || job.status === "paused";
 }
@@ -923,6 +928,7 @@ function renderJobs() {
   $("resume-all").disabled = bulkBusy;
   $("cancel-all").disabled = bulkBusy || !unfinished.length;
   $("clear-done").disabled = !queueJobs.some(completedNormally);
+  $("clear-abnormal").disabled = !queueJobs.some(clearableAbnormal);
   const jobs = queueJobs.filter((job) => {
     if (queueFilter === "all") return true;
     if (queueFilter === "running") return jobUnfinished(job);
@@ -1025,6 +1031,7 @@ $("engine-choice").addEventListener("change", () => withBusy(async () => {
   }
 }));
 $("clear-done").addEventListener("click", jobAction(null, "clear"));
+$("clear-abnormal").addEventListener("click", jobAction(null, "clear-abnormal"));
 async function runQueueAction(action) {
   if (bulkBusy) return;
   bulkBusy = true;
