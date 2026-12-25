@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::{self, File},
     io,
     os::{
@@ -717,6 +717,7 @@ async fn read_stdout(
 ) -> Result<Vec<u8>> {
     if let Some((duration, update)) = progress {
         let mut lines = BufReader::new(stdout).lines();
+        let mut tail = VecDeque::with_capacity(64);
         let mut first = None;
         let mut last = None;
         let mut samples = 0;
@@ -725,6 +726,11 @@ async fn read_stdout(
         let mut report = EncodeProgress::default();
         let has_duration = duration.is_finite() && duration > 0.0;
         while let Some(line) = lines.next_line().await? {
+            if tail.len() == 64 {
+                tail.pop_front();
+            }
+            tail.push_back(line);
+            let line = tail.back().unwrap();
             match line.split_once('=') {
                 Some(("total_size", value)) => {
                     if let Ok(bytes) = value.parse() {
@@ -783,7 +789,12 @@ async fn read_stdout(
             }
             update(report);
         }
-        return Ok(Vec::new());
+        let mut body = Vec::new();
+        for line in tail {
+            body.extend_from_slice(line.as_bytes());
+            body.push(b'\n');
+        }
+        return Ok(body);
     }
     let mut body = Vec::new();
     (&mut stdout)
@@ -978,8 +989,10 @@ impl Engine {
         input: &File,
         info: &MediaInfo,
         cancel: &CancellationToken,
+        update: Option<&(dyn Fn(EncodeProgress) + Sync)>,
     ) -> Result<()> {
         let cores = cpu_limit(mode, cpu_count()).0.to_string();
+        let stats_period = if update.is_some() { "1" } else { "3600" };
         let args = [
             "-hide_banner",
             "-nostdin",
@@ -991,7 +1004,7 @@ impl Engine {
             "-progress",
             "pipe:1",
             "-stats_period",
-            "3600",
+            stats_period,
             "-nostats",
         ]
         .into_iter()
@@ -1009,15 +1022,37 @@ impl Engine {
         ])
         .map(str::to_owned)
         .collect::<Vec<_>>();
-        let (progress, stderr) = run_with_stderr(
-            media_command(&self.ffmpeg, &args),
-            mode,
-            &[input],
-            cancel,
-            None,
-            None,
-        )
-        .await?;
+        let (progress, stderr) = if let Some(update) = update {
+            let (_pause_tx, pause) = watch::channel(false);
+            let paused = |_paused: bool| {};
+            let report = |value: EncodeProgress| update(value);
+            let control = EncodeControl {
+                cancel,
+                pause,
+                paused: &paused,
+                update: &report,
+            };
+            let duration = info.format.duration.parse::<f64>().unwrap_or(f64::NAN);
+            run_with_stderr(
+                media_command(&self.ffmpeg, &args),
+                mode,
+                &[input],
+                cancel,
+                None,
+                Some((duration, control)),
+            )
+            .await?
+        } else {
+            run_with_stderr(
+                media_command(&self.ffmpeg, &args),
+                mode,
+                &[input],
+                cancel,
+                None,
+                None,
+            )
+            .await?
+        };
         ensure!(!has_decode_error(&stderr), "成品存在解码错误");
         let progress = String::from_utf8_lossy(&progress);
         ensure!(
@@ -1382,6 +1417,7 @@ mod tests {
                 &input,
                 &MediaInfo::default(),
                 &CancellationToken::new(),
+                None,
             )
             .await
             .unwrap();
@@ -1400,11 +1436,53 @@ mod tests {
                 &input,
                 &MediaInfo::default(),
                 &CancellationToken::new(),
+                None,
             )
             .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("成品存在解码错误"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn verify_video_reports_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let input_path = directory.path().join("sample.mp4");
+        fs::write(&input_path, b"").unwrap();
+        let input = File::open(&input_path).unwrap();
+        let script = directory.path().join("progress");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'frame=10\\nout_time_us=20000000\\nprogress=end\\n'\nexit 0\n",
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+        let engine = Engine {
+            ffmpeg: script,
+            ..Engine::default()
+        };
+        let mut info = MediaInfo::default();
+        info.format.duration = "20".into();
+        let reports = std::sync::Mutex::new(Vec::new());
+        engine
+            .verify_video(
+                "balanced",
+                &input,
+                &info,
+                &CancellationToken::new(),
+                Some(&|value| reports.lock().unwrap().push(value.percent)),
+            )
+            .await
+            .unwrap();
+        assert!(
+            reports
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|percent| *percent > 90.0)
+        );
     }
 
     #[test]

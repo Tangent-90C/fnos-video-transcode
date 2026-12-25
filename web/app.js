@@ -867,9 +867,10 @@ function updateJobRow(item, job) {
     if (hardwareNames[method]) summary.push(hardwareNames[method] + " 硬件编码");
   }
   const encoding = job.status === "running" || job.status === "paused";
+  const verifying = job.status === "running" && Boolean(job.verifying);
   if (encoding) {
-    if (job.status === "running" && job.speed > 0) summary.push(job.speed.toFixed(2) + "×");
-    if (job.status === "running" && job.etaSeconds != null) summary.push("预计还需 " + formatTime(job.etaSeconds));
+    if (!verifying && job.status === "running" && job.speed > 0) summary.push(job.speed.toFixed(2) + "×");
+    if (!verifying && job.status === "running" && job.etaSeconds != null) summary.push("预计还需 " + formatTime(job.etaSeconds));
     if (job.writtenBytes != null) summary.push("已生成 " + formatBytes(job.writtenBytes));
   }
   if (job.status === "done") summary.push(formatSizes(job));
@@ -881,13 +882,13 @@ function updateJobRow(item, job) {
   item.output.path.textContent = job.result || "";
   item.output.line.hidden = !job.result;
   item.openDirectory.hidden = !job.result;
-  item.error.hidden = !job.error;
+  item.error.hidden = !job.error || verifying;
   item.error.textContent = job.error || "";
   item.status.className = "status " + job.status;
   const held = jobHeld(job);
-  let status = statusNames[job.status] || job.status;
+  let status = verifying ? "校验中" : statusNames[job.status] || job.status;
   if (job.status === "skipped" && job.result) status = "已跳过 · 目标成品已存在";
-  if (held && (job.status === "waiting" || job.status === "running" && !job.canPause)) status = "等待继续";
+  if (held && !verifying && (job.status === "waiting" || job.status === "running" && !job.canPause)) status = "等待继续";
   if (encoding && job.progress != null) status += " · " + Math.floor(job.progress) + "%";
   item.status.textContent = status;
   const active = jobUnfinished(job);

@@ -37,6 +37,8 @@ pub struct Job {
     settings: Settings,
     engine: String,
     status: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    verifying: bool,
     #[serde(skip_serializing_if = "is_zero")]
     force_reencode: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -154,6 +156,7 @@ impl Job {
         self.status = "done".into();
         self.error.clear();
         self.progress = 100.0;
+        self.verifying = false;
         self.output_bytes = Some(self.copy_size);
         self.forget_publish();
     }
@@ -572,6 +575,7 @@ impl Queue {
                 }
             };
             let result = self.transcode(&mut job, &cancel, pause).await;
+            job.verifying = false;
             {
                 let mut shared = self.shared.lock().unwrap();
                 shared.active = None;
@@ -934,14 +938,11 @@ impl Queue {
                             shared.state.jobs.iter_mut().find(|item| item.id == job.id)
                         {
                             current.written_bytes = Some(job.copy_size);
+                            current.progress = 0.0;
                             current.speed = 0.0;
                             current.eta_seconds = None;
-                            current.error = if recovered_decode_error {
-                                "容错转码已完成，正在完整解码检查成品"
-                            } else {
-                                "时间戳已由 FFmpeg 自动修正，正在完整解码检查成品"
-                            }
-                            .into();
+                            current.verifying = true;
+                            current.error.clear();
                         }
                         shared.changed(job.owner);
                     }
@@ -949,8 +950,20 @@ impl Queue {
                         output_info.matches_video(suffix, &info),
                         "成品编码或时长与预期不符"
                     );
+                    let job_id = job.id.clone();
+                    let owner = job.owner;
+                    let update = |value: EncodeProgress| {
+                        let mut shared = self.shared.lock().unwrap();
+                        if let Some(current) =
+                            shared.state.jobs.iter_mut().find(|item| item.id == job_id)
+                            && value.percent > current.progress
+                        {
+                            current.progress = value.percent;
+                            shared.changed(owner);
+                        }
+                    };
                     engine
-                        .verify_video(&options.cpu, &output, output_info, cancel)
+                        .verify_video(&options.cpu, &output, output_info, cancel, Some(&update))
                         .await
                         .context("成品完整解码检查失败")?;
                 }
@@ -1122,7 +1135,7 @@ impl Queue {
                 && info.matches_video(suffix, input)
                 && (expected_size.is_some()
                     || engine
-                        .verify_video(&options.cpu, &file, &info, cancel)
+                        .verify_video(&options.cpu, &file, &info, cancel, None)
                         .await
                         .is_ok())
                 && fs::symlink_metadata(parent.join(&name)).is_ok_and(|current| {
@@ -1243,6 +1256,7 @@ fn recover(job: &mut Job, allowed: bool) {
     job.status = "failed".into();
     job.error = "服务中断，可重新尝试".into();
     job.progress = 0.0;
+    job.verifying = false;
     if allowed && let Ok(dir) = open_path(job.directory(), libc::O_RDONLY | libc::O_DIRECTORY) {
         let parent = PathBuf::from(fd_path(&dir));
         if single_name(&job.publish) {

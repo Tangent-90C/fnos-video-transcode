@@ -1,5 +1,5 @@
 appname=video-transcode
-version=0.2.25
+version=0.2.26
 display_name=视频转码压缩
 desc=将 NAS 中的视频转为 HEVC、VP9 或 AV1，支持纯音频和文件夹队列。
 platform=@PLATFORM@
@@ -11,4 +11,4 @@ micro_app=true
 desktop_uidir=ui
 desktop_applaunchname=video-transcode.Application
 ctl_stop=true
-changelog=修复完整解码校验将 null 封装器的 VFR 时间戳告警误判为成品解码错误的问题。
+changelog=校验阶段显示实时进度和“校验中”状态，复用原有进度条且不改变任务卡片高度。
