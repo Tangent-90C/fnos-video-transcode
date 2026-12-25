@@ -1018,7 +1018,7 @@ impl Engine {
             None,
         )
         .await?;
-        ensure!(stderr.trim().is_empty(), "成品存在解码错误");
+        ensure!(!has_decode_error(&stderr), "成品存在解码错误");
         let progress = String::from_utf8_lossy(&progress);
         ensure!(
             progress.lines().last() == Some("progress=end")
@@ -1336,6 +1336,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn detects_mux_non_monotonic_dts_error() {
@@ -1345,6 +1346,65 @@ mod tests {
             "Non-monotonic DTS; previous: 1, current: 0;"
         ));
         assert!(!has_mux_timestamp_error("corrupt decoded frame"));
+    }
+
+    #[tokio::test]
+    async fn verify_video_ignores_null_muxer_timestamp_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let input_path = directory.path().join("sample.mp4");
+        fs::write(&input_path, b"").unwrap();
+        let input = File::open(&input_path).unwrap();
+        let script = |name: &str, stderr: &str| {
+            let path = directory.path().join(name);
+            fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nprintf 'frame=10\\nprogress=end\\n'\nprintf '%s\\n' '{stderr}' >&2\nexit 0\n"
+                ),
+            )
+            .unwrap();
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).unwrap();
+            path
+        };
+        let warning = script(
+            "warning",
+            "[null @ 0x0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 82 >= 82\n    Last message repeated 2 times",
+        );
+        let engine = Engine {
+            ffmpeg: warning,
+            ..Engine::default()
+        };
+        engine
+            .verify_video(
+                "balanced",
+                &input,
+                &MediaInfo::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        let decoder_error = script(
+            "decoder-error",
+            "Error while decoding stream #0:0: Invalid data found when processing input",
+        );
+        let engine = Engine {
+            ffmpeg: decoder_error,
+            ..Engine::default()
+        };
+        let error = engine
+            .verify_video(
+                "balanced",
+                &input,
+                &MediaInfo::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("成品存在解码错误"), "{error}");
     }
 
     #[test]
